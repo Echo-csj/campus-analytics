@@ -28,6 +28,11 @@
   function num(v) { const n = +v; return isFinite(n) ? n : null; }
   // 仅「率 / rate / ratio」视为 0–1 百分比（展示为 %）；「比」(如单科比=1.8) 是可能 >1 的真实比值，按原值展示。
   function fieldLabel(key) {
+    // 科组月度存档：动态列（produced_<科组> / scheduled_<科组>）
+    if (/^produced_/.test(key)) return key.slice(9) + ' · 实际生产';
+    if (/^scheduled_/.test(key)) return key.slice(10) + ' · 实际预排';
+    if (key === 'producedTotal') return '科组实际生产合计';
+    if (key === 'scheduledTotal') return '科组实际预排合计';
     const lists = [SCHEMA.weeklyFields, SCHEMA.kezuFields, SCHEMA.bestkezuFields, SCHEMA.tkpiFields, SCHEMA.satisfactionItems].filter(Boolean);
     for (const l of lists) {
       const f = l.find(x => x.key === key);
@@ -68,6 +73,7 @@
   const DATASET_LABELS = {
     monthly: '月度汇总数据', weekly: '周报数据',
     kezuActual: '科组实际生产', bestkezu: '最佳科组', tkpi: '教师 KPI',
+    kezuActualMonthly: '科组月度存档（全年对比）',
   };
   // 自动 / 缺省时优先关注的核心指标（按可用性裁剪）
   const CORE_METRICS = ['monthCashTotal', 'v1MonthRate', 'xfMonthNum', 'quitMonthRate', 'tkNumRate', 'tfMonthNum', 'monthSaturation', 'teacherCount', 'v1MonthProduced'];
@@ -76,16 +82,51 @@
   // 把任意 stream 的底层记录规整为统一结构：
   //   rows: [{ label, values:{key:number}, _sort }]
   //   fields: [{ key, label, type, unit }]
+  // 科组月度存档：按「年-月 × 科组」归档（周度增量对周求和），一行为一个月，
+  //   列为各科组实际生产 / 实际预排 + 合计，供 AI 直接做全年逐月对比。
+  function prepareKezuMonthlyDataset(recs) {
+    const agg = CA.aggregate;
+    if (!agg || typeof agg.kezuActualMonthlyArchive !== 'function') return null;
+    const archive = agg.kezuActualMonthlyArchive(recs);
+    if (!archive.length) return null;
+    const dims = Array.from(new Set(archive.map(r => r.dimension))).sort((a, b) => a.localeCompare(b));
+    const byPeriod = {};
+    archive.forEach(r => {
+      const k = r.year + '-' + r.month;
+      if (!byPeriod[k]) byPeriod[k] = { year: r.year, month: r.month, values: {} };
+      byPeriod[k].values['produced_' + r.dimension] = r.produced;
+      byPeriod[k].values['scheduled_' + r.dimension] = r.scheduled;
+    });
+    const rows = Object.keys(byPeriod).map(k => {
+      const p = byPeriod[k];
+      let prod = 0, sched = 0;
+      dims.forEach(d => {
+        prod += p.values['produced_' + d] || 0;
+        sched += p.values['scheduled_' + d] || 0;
+      });
+      p.values.producedTotal = Math.round(prod * 100) / 100;
+      p.values.scheduledTotal = Math.round(sched * 100) / 100;
+      return { label: p.year + '年' + p.month + '月', _sort: p.year * 100 + p.month, values: p.values };
+    }).sort((a, b) => a._sort - b._sort);
+    return { rows, isTimeSeries: rows.length > 1 };
+  }
+
   function prepareDataset(stream) {
     if (!store || !store.list) return { ok: false };
-    const recs = store.list(stream);
+    const recs = store.list(stream === 'kezuActualMonthly' ? 'kezuActual' : stream);
     if (!recs || !recs.length) return { ok: false };
 
     let rows, isTimeSeries;
+    const isKzuMonthly = stream === 'kezuActualMonthly';
     const isCategorical = (stream === 'kezuActual' || stream === 'bestkezu')
       && recs.some(r => r.dimension && r.dimension !== '_');
 
-    if (isCategorical) {
+    if (isKzuMonthly) {
+      const km = prepareKezuMonthlyDataset(recs);
+      if (!km) return { ok: false };
+      rows = km.rows;
+      isTimeSeries = km.isTimeSeries;
+    } else if (isCategorical) {
       // 按维度（科组/教师）聚合求和
       const byDim = {};
       recs.forEach(r => {
@@ -117,6 +158,7 @@
       }
     });
     fields.forEach(f => { f.type = (maxAbs[f.key] != null && maxAbs[f.key] <= 1.0001) ? 'ratio' : 'num'; });
+    if (isKzuMonthly) fields.forEach(f => { f.type = 'num'; }); // 课时为绝对值，不按小数值误判为比率
     if (!fields.length) return { ok: false };
 
     return { ok: true, stream, rows, fields, isTimeSeries, timeLabel };
@@ -149,7 +191,12 @@
     return [...matched].slice(0, 6);
   }
 
-  function pickMetrics(intent, extracted, fields) {
+  function pickMetrics(intent, extracted, fields, stream) {
+    // 科组月度存档：优先各科组「实际生产」列，画出全年逐月多系列对比
+    if (stream === 'kezuActualMonthly' && !extracted.length) {
+      const prod = fields.filter(f => /^produced_/.test(f.key)).map(f => f.key);
+      return (prod.length ? prod : fields.map(f => f.key)).slice(0, 6);
+    }
     if (extracted.length) return extracted;
     if (intent === 'composition') {
       // 构成分析优先用率类字段
@@ -357,7 +404,7 @@
     }
     const intent = detectIntent(query);
     const extracted = extractMetrics(query, ds.fields);
-    const metrics = pickMetrics(intent, extracted, ds.fields);
+    const metrics = pickMetrics(intent, extracted, ds.fields, stream);
     const insights = buildInsights(ds, intent, metrics, query);
     const charts = buildCharts(ds, intent, metrics);
     const summary = buildSummary(ds, intent, insights, metrics);
@@ -368,5 +415,5 @@
     };
   }
 
-  CA.aiEngine = { prepareDataset, analyze, detectIntent, extractMetrics, version: '2026-09-06a' };
+  CA.aiEngine = { prepareDataset, analyze, detectIntent, extractMetrics, version: '2026-12-30b' };
 })(window);

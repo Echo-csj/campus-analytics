@@ -18,6 +18,10 @@
  *       仅对「尚未月末定稿的进行中月份」取 weekly 最新周（weekSeq 最大）作该月当前值，
  *       历史定稿月不动；纯函数视图、不落盘、不改 monthly 流，且只作用于这两张看板及其导出。
  *       其余消费方（满意度 / 数据库视图 / 科组月度跟踪 / 年度各月对比导出）仍严格消费 monthly 流。
+ *
+ *   【科组月度归档视图 · 2026-12-30】kezuActualMonthlyArchive / kezuActualMonthlyMatrix：
+ *       kezuActual 原始周度增量按「年×月×科组」对周求和，产出全年逐月对比矩阵（纯函数、不落盘）。
+ *       专供「科组生产指标 · 全年按月对比」与 AI 独立数据集 kezuActualMonthly 使用，不改原流。
  */
 (function (global) {
   'use strict';
@@ -761,6 +765,79 @@
     return { year: y, month: m, campus, checks, ok: hasData ? okAll : null, hasData };
   }
 
+  // —— 科组实际生产：年-月 × 科组 归档聚合（2026-12-30）——
+  // 背景：kezuActual 原始流按「年×月×周×科组」逐条存周度增量（scheduled / produced）。
+  //       页面「科组生产指标」只切片预测月，AI 数据集 prepareDataset('kezuActual') 又把全历史
+  //       按 dimension 压成一行，导致「每月每科组完成数据」既看不到、也送不进 AI。
+  // 口径：周度 produced/scheduled 为每周增量 → 合成月度必须按 年×月×科组【对周求和】，
+  //       不能取最新周（与周报「月」字段是当月累计值的口径相反）。
+  // 兼容：跳过 week<=0 的旧月度汇总行（导入迁移已清理），避免与周度重复计数。
+  //       纯函数、不写盘、不改 kezuActual 原始流。
+  function kezuActualMonthlyArchive(actuals) {
+    const byKey = {};
+    (actuals || []).forEach(r => {
+      const y = +r.year, m = +r.month, w = +r.week;
+      if (!y || !m || !(w > 0)) return;
+      const dim = r.dimension || r.label || '未命名';
+      const k = y + '-' + m + '|' + dim;
+      if (!byKey[k]) byKey[k] = { year: y, month: m, dimension: dim, scheduled: 0, produced: 0, weeksSet: {} };
+      const v = r.values || {};
+      const s = +v.scheduled, p = +v.produced;
+      if (isFinite(s)) byKey[k].scheduled += s;
+      if (isFinite(p)) byKey[k].produced += p;
+      byKey[k].weeksSet[w] = 1;
+    });
+    return Object.keys(byKey).map(k => {
+      const x = byKey[k];
+      return {
+        year: x.year, month: x.month, dimension: x.dimension,
+        scheduled: Math.round(x.scheduled * 100) / 100,
+        produced: Math.round(x.produced * 100) / 100,
+        weeks: Object.keys(x.weeksSet).length,
+        label: x.year + '-' + String(x.month).padStart(2, '0'),
+      };
+    }).sort((a, b) => (a.year - b.year) || (a.month - b.month) || a.dimension.localeCompare(b.dimension));
+  }
+
+  // 全年按月对比矩阵：行=科组、列=1..12月；缺失月份为 null（不伪装成 0）
+  function kezuActualMonthlyMatrix(actuals, year, dimensions) {
+    const y = +year;
+    const archive = kezuActualMonthlyArchive(actuals).filter(r => !y || r.year === y);
+    const dims = (dimensions && dimensions.length)
+      ? dimensions.slice()
+      : Array.from(new Set(archive.map(r => r.dimension))).sort((a, b) => a.localeCompare(b));
+    const months = Array.from({ length: 12 }, (_, i) => i + 1);
+    const grid = {};
+    dims.forEach(d => { grid[d] = {}; months.forEach(m => { grid[d][m] = null; }); });
+    archive.forEach(r => { if (grid[r.dimension]) grid[r.dimension][r.month] = r; });
+    const monthTotals = {};
+    months.forEach(m => {
+      let produced = 0, scheduled = 0, has = false;
+      dims.forEach(d => {
+        const c = grid[d][m];
+        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; }
+      });
+      monthTotals[m] = has ? { produced: Math.round(produced * 100) / 100, scheduled: Math.round(scheduled * 100) / 100 } : null;
+    });
+    const dimTotals = {};
+    dims.forEach(d => {
+      let produced = 0, scheduled = 0, has = false;
+      months.forEach(m => {
+        const c = grid[d][m];
+        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; }
+      });
+      dimTotals[d] = has ? { produced: Math.round(produced * 100) / 100, scheduled: Math.round(scheduled * 100) / 100 } : null;
+    });
+    const grandTotal = Object.keys(dimTotals).reduce((acc, d) => {
+      const t = dimTotals[d];
+      if (t) { acc.produced += t.produced; acc.scheduled += t.scheduled; acc.has = true; }
+      return acc;
+    }, { produced: 0, scheduled: 0, has: false });
+    grandTotal.produced = Math.round(grandTotal.produced * 100) / 100;
+    grandTotal.scheduled = Math.round(grandTotal.scheduled * 100) / 100;
+    return { year: y || null, dimensions: dims, months, grid, monthTotals, dimTotals, grandTotal, archive };
+  }
+
   CA.aggregate = {
     DATA_LAYERS,
     monthEndWeeklies, manualMonthEndWeeklies, materializeMonthlyFromWeekly, realtimeMonthlyView, v1MonthRate, compareYearStandard,
@@ -769,6 +846,7 @@
     YEARLY_RULES, yearlyAggregate,
     monthCashOf,
     kezuQuarter, kezuAnnual, linkageCheck,
+    kezuActualMonthlyArchive, kezuActualMonthlyMatrix,
   };
 
 })(window);

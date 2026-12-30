@@ -2680,6 +2680,7 @@
   function renderTarget() {
     const state = { C: loadTargetC(1000), year: 0, month: 0, depts: [] };
     let calc = null;
+    let atArchiveYear = null; // 「全年按月对比」当前查看年份，独立于预测月 state.year/month
     let html = `
       <div class="panel">
         <div class="panel-title">参数设置与数据源校验</div>
@@ -3052,7 +3053,46 @@
       let sum = '<div class="section-h">科组月度汇总（按周展开）</div>';
       sum += kezuTargetWideTableHTML(res, actuals, state.C);
 
-      tw.innerHTML = top + detail + sum;
+      tw.innerHTML = top + detail + sum + renderArchiveSection();
+      const ay = $('#atArchiveYear');
+      if (ay) ay.addEventListener('change', e => { atArchiveYear = parseInt(e.target.value, 10); renderTrack(); });
+      const ac = $('#atArchiveCsv');
+      if (ac) ac.addEventListener('click', () => downloadCSV(exportArchiveCSV(atArchiveYear)));
+    }
+
+    // 全年按月对比（年-月 × 科组 归档聚合）：只读 kezuActual 原始流，纯视图，不改动预测月跟踪
+    function renderArchiveSection() {
+      const all = STORE.list('kezuActual');
+      const years = Array.from(new Set(all.map(r => +r.year).filter(Boolean))).sort((a, b) => b - a);
+      let h = '<div class="section-h">全年按月对比（科组 × 月度存档）</div>';
+      if (!years.length) {
+        return h + '<div class="preview-note">暂无科组实际生产存档。上传 / 拉取周度实际数据后，此处自动按「年-月 × 科组」逐周求和归档，展示全年逐月对比。</div>';
+      }
+      if (atArchiveYear == null || years.indexOf(atArchiveYear) < 0) atArchiveYear = years[0];
+      h += '<div class="row" style="margin:6px 0;gap:10px;align-items:center;flex-wrap:wrap">' +
+        '<span class="muted">年份</span><select id="atArchiveYear" class="mono">' +
+        years.map(y => '<option value="' + y + '"' + (y === atArchiveYear ? ' selected' : '') + '>' + y + ' 年</option>').join('') +
+        '</select><button class="btn sm ghost" id="atArchiveCsv">↓ 导出全年归档 CSV</button></div>';
+      h += '<div class="preview-note">口径：周度「实际生产」为每周增量，按 年-月 × 科组 <b>逐周求和</b> 归档（不取最新周）；"—" 表示该月尚未上传，不等于 0。与上方预测月跟踪互不影响。</div>';
+      const mx = AGG.kezuActualMonthlyMatrix(all, atArchiveYear);
+      if (!mx.dimensions.length) {
+        return h + '<div class="preview-note">' + atArchiveYear + ' 年暂无归档数据。</div>';
+      }
+      h += '<div class="table-wrap"><table><thead><tr><th>科组</th>' +
+        mx.months.map(m => '<th class="num">' + m + '月</th>').join('') +
+        '<th class="num">全年合计</th></tr></thead><tbody>';
+      mx.dimensions.forEach(d => {
+        h += '<tr><td>' + esc(d) + '</td>' +
+          mx.months.map(m => {
+            const c = mx.grid[d][m];
+            return '<td class="num">' + (c ? fmt(c.produced, 1) : '<span class="muted">—</span>') + '</td>';
+          }).join('') +
+          '<td class="num" style="font-weight:600">' + (mx.dimTotals[d] ? fmt(mx.dimTotals[d].produced, 1) : '<span class="muted">—</span>') + '</td></tr>';
+      });
+      h += '</tbody><tfoot><tr><td class="total-label">月度合计</td>' +
+        mx.months.map(m => '<td class="num">' + (mx.monthTotals[m] ? fmt(mx.monthTotals[m].produced, 1) : '<span class="muted">—</span>') + '</td>').join('') +
+        '<td class="num">' + (mx.grandTotal.has ? fmt(mx.grandTotal.produced, 1) : '<span class="muted">—</span>') + '</td></tr></tfoot></table></div>';
+      return h;
     }
 
     function handleActualFile(file) {
@@ -3103,6 +3143,13 @@
       const xb = $('#at_cancel'); if (xb) xb.addEventListener('click', () => { pv.innerHTML = ''; });
     }
 
+    function exportArchiveCSV(year) {
+      const lines = [['年份', '月份', '科组', '实际预排', '实际生产', '归档周数'].join(',')];
+      AGG.kezuActualMonthlyArchive(STORE.list('kezuActual'))
+        .filter(r => !year || r.year === year)
+        .forEach(r => lines.push([r.year, r.month, r.dimension, r.scheduled, r.produced, r.weeks].join(',')));
+      return lines.join('\n');
+    }
     function exportFinal() {
       if (!calc) return '﻿';
       const head = ['科组', '单科数', '周数', '周度预测', '月度预测', '月度完成率', '达到级别', 'G1', 'G2', 'G3'];

@@ -26,6 +26,7 @@
     { id: 'monthly', label: '月度汇总数据', stream: 'monthly', note: '校区月度核心指标（生产课时/现金/续费/退费/离职率/停课率等）' },
     { id: 'weekly', label: '周报数据', stream: 'weekly', note: 'DOS 周报各周明细' },
     { id: 'kezuActual', label: '科组实际生产', stream: 'kezuActual', note: '各科组预排/实际生产课时（按科组聚合）' },
+    { id: 'kezuActualMonthly', label: '科组月度存档（全年对比）', stream: 'kezuActualMonthly', note: '按「年-月 × 科组」归档的实际生产课时，用于全年逐月对比' },
     { id: 'bestkezu', label: '最佳科组', stream: 'bestkezu', note: '最佳科组评比数据' },
     { id: 'tkpi', label: '教师 KPI', stream: 'tkpi', note: '教师月度台账（课次/饱和度等）' },
   ];
@@ -200,5 +201,5 @@
     return d ? d.label : stream;
   }
 
-  CA.ai = { analyze, listDatasets, edgeEnabled, directEnabled, getDirectConfig, setDirectConfig, version: '2026-11-15a' };
+  CA.ai = { analyze, listDatasets, edgeEnabled, directEnabled, getDirectConfig, setDirectConfig, version: '2026-12-30b' };
 })(window);
