@@ -13,6 +13,11 @@
  *      季度汇总 = 当季各月「月度数据」横向聚合（last / sum / avg / derived）
  *      年度汇总 = 全年各月「月度数据」横向聚合
  *      数据库视图 = 全年各月「月度数据」按标准字段逐项并排（compareYearStandard）
+ *
+ *   【实时周度例外 · 2026-12-30】核心看板「年度汇总 / 季度对比」提供「实时周度」开关（默认开）：
+ *       仅对「尚未月末定稿的进行中月份」取 weekly 最新周（weekSeq 最大）作该月当前值，
+ *       历史定稿月不动；纯函数视图、不落盘、不改 monthly 流，且只作用于这两张看板及其导出。
+ *       其余消费方（满意度 / 数据库视图 / 科组月度跟踪 / 年度各月对比导出）仍严格消费 monthly 流。
  */
 (function (global) {
   'use strict';
@@ -228,6 +233,46 @@
       sourceWeek: (r.values && r.values.weekSeq != null) ? r.values.weekSeq : (r.week || 0),
       derivedFrom: 'weekly',
     }));
+  }
+
+  // 实时月度视图（仅核心看板·年度汇总 / 季度对比使用；纯函数、不落盘、不改 monthly 流）：
+  //   - 已在 monthly 流定稿的月份（月末周派生）全部沿用定稿，历史数字绝对不动；
+  //   - 仅「进行中的月份」（monthly 尚无该月定稿，且为 weekly 最新一周所在年-月）
+  //     取该月 weekSeq 最大的周报作为该月当前值，实现年度/季度随每周上传实时滚动。
+  // 注意：周报「月」口径字段本身即当月累计值（见 QUARTERLY_RULES 注释），
+  // 绝不可把同月多周相加，否则重复计数 4–5 倍。
+  function realtimeMonthlyView(monthlyRecs, weeklyRecs) {
+    const base = (monthlyRecs || []).map(r => Object.assign({}, r, { values: Object.assign({}, r.values) }));
+    const weekly = weeklyRecs || [];
+    const empty = { records: base, usedRealtime: false, realtimeMonth: null, realtimeWeek: null };
+    if (!weekly.length) return empty;
+    const wsOf = x => (x.values && x.values.weekSeq != null ? x.values.weekSeq : (x.week || 0));
+    const sortKey = r => (r.year || 0) * 10000 + (r.month || 0) * 100 + wsOf(r);
+    const latest = weekly.reduce((a, b) => sortKey(b) > sortKey(a) ? b : a, weekly[0]);
+    const y = latest.year, m = latest.month, campus = latest.campus || '泉山';
+    // 该月已有月末定稿 → 视为已结束，不做实时替换
+    if (base.some(r => r.year === y && r.month === m && (r.campus || '泉山') === campus)) return empty;
+    const curWeeks = weekly.filter(r => r.year === y && r.month === m && (r.campus || '泉山') === campus);
+    if (!curWeeks.length) return empty;
+    const pick = curWeeks.reduce((a, b) => wsOf(b) > wsOf(a) ? b : a, curWeeks[0]);
+    // 复用月度派生同一套归一化 + 完成率重写，确保口径与定稿月一致
+    const r = normalizeWeeklyValues(Object.assign({}, pick, { values: Object.assign({}, pick.values) }));
+    const rate = v1MonthRate(r);
+    if (rate != null) r.values.v1MonthRate = rate;
+    else {
+      const raw = r.values.v1MonthRate;
+      if (typeof raw === 'number' && raw > 0 && raw < 0.05) r.values.v1MonthRate = raw * 100;
+    }
+    const virtual = {
+      stream: 'monthly', campus, year: y, month: m, week: 0, dimension: '_',
+      isMonthEnd: false, isRealtime: true, derivedFrom: 'weekly-latest',
+      sourceWeek: wsOf(pick),
+      values: Object.assign({}, r.values),
+      rows: r.rows || null,
+    };
+    base.push(virtual);
+    base.sort((a, b) => (a.year - b.year) || (a.month - b.month));
+    return { records: base, usedRealtime: true, realtimeMonth: { year: y, month: m }, realtimeWeek: virtual.sourceWeek };
   }
 
   // 比例字段防御性归一化：统一存为小数(0–1)。旧数据/异常原表可能把 70.39 当 70.39% 存储。
@@ -718,7 +763,7 @@
 
   CA.aggregate = {
     DATA_LAYERS,
-    monthEndWeeklies, manualMonthEndWeeklies, materializeMonthlyFromWeekly, v1MonthRate, compareYearStandard,
+    monthEndWeeklies, manualMonthEndWeeklies, materializeMonthlyFromWeekly, realtimeMonthlyView, v1MonthRate, compareYearStandard,
     manualLastDay, manualMonthOf, manualMonthWeekCount, kezuTargetFrame, tkpiMonthDerived, tkpiHalfLabel, tkpiHalfYear, satisfactionFromMonthEnd, yearOptions,
     QUARTERLY_RULES, quarterlyAggregate,
     YEARLY_RULES, yearlyAggregate,

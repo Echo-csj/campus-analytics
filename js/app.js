@@ -100,8 +100,8 @@
   }
 
   // —— 导出：核心看板 · 年度汇总 ——
-  function exportYearDashboard(recs, year) {
-    const yd = AGG.yearlyAggregate(recs, year, getMonthlyRecords());
+  function exportYearDashboard(recs, year, monthlyOverride) {
+    const yd = AGG.yearlyAggregate(recs, year, monthlyOverride || getMonthlyRecords());
     if (!yd) { toast('该年暂无数据'); return; }
     const v = yd.values;
     const header1 = ['年度数据（名称）', '年度数据值', '月度原数据', '年度数据填写标准'];
@@ -124,8 +124,8 @@
   }
 
   // —— 导出：核心看板 · 季度对比 ——
-  function exportQuarterDashboard(recs, year) {
-    const qAll = AGG.quarterlyAggregate(recs, getMonthlyRecords()).filter(x => x.year === year).sort((a, b) => a.quarter - b.quarter);
+  function exportQuarterDashboard(recs, year, monthlyOverride) {
+    const qAll = AGG.quarterlyAggregate(recs, monthlyOverride || getMonthlyRecords()).filter(x => x.year === year).sort((a, b) => a.quarter - b.quarter);
     if (!qAll.length) { toast('该年暂无季度数据'); return; }
     const header = ['季度数据（名称）', '月度原数据'].concat(qAll.map(q => 'Q' + q.quarter));
     const rows = AGG.QUARTERLY_RULES.map(r => [r.label, r.src].concat(qAll.map(q => fmtExport(r.key, q.values[r.key]))));
@@ -1866,25 +1866,48 @@
     renderYearDashboard();
   }
 
+  // 年度汇总 / 季度对比看板的累计口径开关：true=进行中月份取当月最新周实时滚动（历史月仍月末定稿），false=全量月末定稿
+  let dashRealtimeMode = true;
+  function dashModeNote(view) {
+    return dashRealtimeMode
+      ? (view.usedRealtime
+        ? '<span class="tag me">实时周度</span> 含 ' + view.realtimeMonth.year + '年' + view.realtimeMonth.month + '月第' + view.realtimeWeek + '周（进行中月份取当月最新周）实时值；其余月份均为月末定稿。'
+        : '<span class="tag me">实时周度</span> 当前无进行中月份（已上传的月份均有月末定稿），与月末定稿口径一致。')
+      : '<span class="tag">月末定稿</span> 仅统计已派生的月末周月度数据。';
+  }
+  function dashModeButtons() {
+    return '<button class="btn sm' + (dashRealtimeMode ? ' primary' : '') + '" data-dash-mode="realtime">实时周度</button>' +
+      '<button class="btn sm' + (!dashRealtimeMode ? ' primary' : '') + '" data-dash-mode="final">月末定稿</button>';
+  }
+  function bindDashMode(root, onSwitch) {
+    root.querySelectorAll('[data-dash-mode]').forEach(b => b.addEventListener('click', () => {
+      dashRealtimeMode = (b.dataset.dashMode === 'realtime');
+      onSwitch();
+    }));
+  }
+
   function renderYearDashboard() {
     const recs = STORE.list('weekly');
     const monthly = getMonthlyRecords();
-    const years = AGG.yearOptions(monthly);
-    if (!years.length) { $('#dashBody').innerHTML = '<div class="empty">暂无数据。请先在「数据源」页从周报生成各月月度数据（校区层单一源头为周报）。</div>'; return; }
+    const view = dashRealtimeMode ? AGG.realtimeMonthlyView(monthly, recs) : { records: monthly, usedRealtime: false };
+    const effMonthly = view.records;
+    const years = AGG.yearOptions(effMonthly);
+    if (!years.length) { $('#dashBody').innerHTML = '<div class="empty">暂无数据。请先在「数据源」页入库 DOS 周报（实时周度模式按当月最新周呈现，也可生成月度数据）。</div>'; return; }
     const yr = Math.max(...years);
     let html = '<div class="row" style="margin-bottom:16px;align-items:flex-end;justify-content:space-between"><div class="field"><label>年份</label><select id="dashYr">' +
       years.map(y => '<option value="' + y + '"' + (y === yr ? ' selected' : '') + '>' + y + '年</option>').join('') + '</select></div>' +
-      '<div style="display:flex;gap:8px"><button class="btn sm" id="yrExportBtn">⬇ 导出 Excel</button><button class="btn sm" id="yrDashBtn">⬇ 导出仪表盘</button></div></div>';
+      '<div style="display:flex;gap:8px;align-items:center">' + dashModeButtons() + '<button class="btn sm" id="yrExportBtn">⬇ 导出 Excel</button><button class="btn sm" id="yrDashBtn">⬇ 导出仪表盘</button></div></div>';
     html += '<div id="ydashResult"></div>';
     $('#dashBody').innerHTML = html;
     $('#dashYr').addEventListener('change', () => drawYearDash());
-    $('#yrExportBtn').addEventListener('click', () => { const y = parseInt($('#dashYr').value, 10); exportYearDashboard(recs, y); });
+    bindDashMode($('#dashBody'), renderYearDashboard);
+    $('#yrExportBtn').addEventListener('click', () => { const y = parseInt($('#dashYr').value, 10); exportYearDashboard(recs, y, effMonthly); });
     $('#yrDashBtn').addEventListener('click', () => { const y = parseInt($('#dashYr').value, 10); exportElementImage('#ydashGauge', '年度汇总看板_' + y + '.png'); });
     drawYearDash();
 
     function drawYearDash() {
       const y = parseInt($('#dashYr').value, 10);
-      const yd = AGG.yearlyAggregate(recs, y, monthly);
+      const yd = AGG.yearlyAggregate(recs, y, effMonthly);
       if (!yd) { $('#ydashResult').innerHTML = '<div class="empty">' + y + '年暂无月度周报数据。</div>'; return; }
       const v = yd.values;
       // 核心指标仪表盘卡片
@@ -1907,11 +1930,11 @@
       ];
       let h = '<div class="gauge-grid gauges-5" id="ydashGauge">' + gauges.join('') + '</div>';
       // 缺失月份提示
-      let note = '数据来源：' + y + '年 ' + (yd.sourceMonths.length ? yd.sourceMonths.map(m => m + '月').join('、') : '无') + ' 月度周报。';
+      let note = dashModeNote(view) + ' 数据来源：' + y + '年 ' + (yd.sourceMonths.length ? yd.sourceMonths.map(m => m + '月').join('、') : '无') + ' 月度周报。';
       if (yd.missingMonths.length) note += ' <span class="warn-cell">⚠ 缺 ' + yd.missingMonths.map(m => m + '月').join('、') + '，结果可能不完整。</span>';
       h += '<div class="preview-note">' + note + '</div>';
       // 对比图表：各月趋势（课时生产现金 + 完成率双轴）
-      const me = monthly.filter(r => r.year === y).sort((a, b) => a.month - b.month);
+      const me = effMonthly.filter(r => r.year === y).sort((a, b) => a.month - b.month);
       h += '<div class="section-h">年度月度趋势</div><div class="chart-box"><canvas id="yrTrendChart"></canvas></div>';
       // 完整数据表
       h += '<div class="section-h">完整年度数据</div><div class="table-wrap"><table><thead><tr><th>年度数据（名称）</th><th class="num">年度数据值</th><th>年度数据填写标准</th></tr></thead><tbody>';
@@ -1956,22 +1979,25 @@
   function renderQuarterDashboard() {
     const recs = STORE.list('weekly');
     const monthly = getMonthlyRecords();
-    const years = AGG.yearOptions(monthly);
-    if (!years.length) { $('#dashBody').innerHTML = '<div class="empty">暂无数据。请先在「数据源」页从周报生成各月月度数据（校区层单一源头为周报）。</div>'; return; }
+    const view = dashRealtimeMode ? AGG.realtimeMonthlyView(monthly, recs) : { records: monthly, usedRealtime: false };
+    const effMonthly = view.records;
+    const years = AGG.yearOptions(effMonthly);
+    if (!years.length) { $('#dashBody').innerHTML = '<div class="empty">暂无数据。请先在「数据源」页入库 DOS 周报（实时周度模式按当月最新周呈现，也可生成月度数据）。</div>'; return; }
     const yr = Math.max(...years);
     let html = '<div class="row" style="margin-bottom:16px;align-items:flex-end;justify-content:space-between"><div class="field"><label>年份</label><select id="dashQYr">' +
       years.map(y => '<option value="' + y + '"' + (y === yr ? ' selected' : '') + '>' + y + '年</option>').join('') + '</select></div>' +
-      '<div style="display:flex;gap:8px"><button class="btn sm" id="qExportBtn">⬇ 导出 Excel</button><button class="btn sm" id="qDashBtn">⬇ 导出仪表盘</button></div></div>';
+      '<div style="display:flex;gap:8px;align-items:center">' + dashModeButtons() + '<button class="btn sm" id="qExportBtn">⬇ 导出 Excel</button><button class="btn sm" id="qDashBtn">⬇ 导出仪表盘</button></div></div>';
     html += '<div id="qdashResult"></div>';
     $('#dashBody').innerHTML = html;
     $('#dashQYr').addEventListener('change', () => drawQuarterDash());
-    $('#qExportBtn').addEventListener('click', () => { const y = parseInt($('#dashQYr').value, 10); exportQuarterDashboard(recs, y); });
+    bindDashMode($('#dashBody'), renderQuarterDashboard);
+    $('#qExportBtn').addEventListener('click', () => { const y = parseInt($('#dashQYr').value, 10); exportQuarterDashboard(recs, y, effMonthly); });
     $('#qDashBtn').addEventListener('click', () => exportQuarterDashboards());
     drawQuarterDash();
 
     function drawQuarterDash() {
       const y = parseInt($('#dashQYr').value, 10);
-      const qAll = AGG.quarterlyAggregate(recs, monthly).filter(x => x.year === y).sort((a, b) => a.quarter - b.quarter);
+      const qAll = AGG.quarterlyAggregate(recs, effMonthly).filter(x => x.year === y).sort((a, b) => a.quarter - b.quarter);
       if (!qAll.length) { $('#qdashResult').innerHTML = '<div class="empty">' + y + '年暂无季度数据。</div>'; return; }
       // 核心指标对比卡片（每季度一组）
       let h = '<div class="section-h">各季度核心指标仪表盘</div>';
@@ -2014,7 +2040,7 @@
         h += '</tr>';
       });
       h += '</tbody></table></div>';
-      h += '<div class="preview-note">说明：各季度汇总口径完全一致（率/均价取三月平均，生产完成率/总现金/金额占比按公式，离职率、停课率均为各月「月离职人数率 / 月停课人数率」之和），便于横向比较。</div>';
+      h += '<div class="preview-note">' + dashModeNote(view) + ' 说明：各季度汇总口径完全一致（率/均价取三月平均，生产完成率/总现金/金额占比按公式，离职率、停课率均为各月「月离职人数率 / 月停课人数率」之和），便于横向比较。</div>';
       $('#qdashResult').innerHTML = h;
       // 对比柱状图
       const sel = $('#qCmpMetric');
