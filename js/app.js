@@ -3073,25 +3073,30 @@
         '<span class="muted">年份</span><select id="atArchiveYear" class="mono">' +
         years.map(y => '<option value="' + y + '"' + (y === atArchiveYear ? ' selected' : '') + '>' + y + ' 年</option>').join('') +
         '</select><button class="btn sm ghost" id="atArchiveCsv">↓ 导出全年归档 CSV</button></div>';
-      h += '<div class="preview-note">口径：周度「实际生产」为每周增量，按 年-月 × 科组 <b>逐周求和</b> 归档（不取最新周）；"—" 表示该月尚未上传，不等于 0。与上方预测月跟踪互不影响。</div>';
-      const mx = AGG.kezuActualMonthlyMatrix(all, atArchiveYear);
+      h += '<div class="preview-note">口径：周度「实际生产」为每周增量，按 年-月 × 科组 <b>逐周求和</b> 归档（不取最新周）；每格<b>上行为实际生产课时、下行为月度完成率</b>（实际生产 ÷ 月度目标，按各月最佳科组数据 + 当前总盘 C 反算，与预测月「月度实际完成率」同口径）；缺参考月目标时显示「—」。与上方预测月跟踪互不影响。</div>';
+      const bestkezu = STORE.list('bestkezu');
+      const targetsByMonth = {};
+      Array.from({ length: 12 }, (_, i) => i + 1).forEach(m => {
+        targetsByMonth[m] = App.kezuCompute.monthlyTargetByDim(bestkezu, state.C, atArchiveYear, m).byDim;
+      });
+      const mx = AGG.kezuActualMonthlyMatrix(all, atArchiveYear, null, targetsByMonth);
       if (!mx.dimensions.length) {
         return h + '<div class="preview-note">' + atArchiveYear + ' 年暂无归档数据。</div>';
       }
+      const cellHTML = (c, bold) => c
+        ? '<td class="num"' + (bold ? ' style="font-weight:600"' : '') + '><div>' + fmt(c.produced, 1) + '</div><div class="muted" style="font-size:11px;margin-top:2px;font-weight:400">' + (c.rate != null ? pct(c.rate) : '—') + '</div></td>'
+        : '<td class="num"><span class="muted">—</span></td>';
       h += '<div class="table-wrap"><table><thead><tr><th>科组</th>' +
         mx.months.map(m => '<th class="num">' + m + '月</th>').join('') +
         '<th class="num">全年合计</th></tr></thead><tbody>';
       mx.dimensions.forEach(d => {
         h += '<tr><td>' + esc(d) + '</td>' +
-          mx.months.map(m => {
-            const c = mx.grid[d][m];
-            return '<td class="num">' + (c ? fmt(c.produced, 1) : '<span class="muted">—</span>') + '</td>';
-          }).join('') +
-          '<td class="num" style="font-weight:600">' + (mx.dimTotals[d] ? fmt(mx.dimTotals[d].produced, 1) : '<span class="muted">—</span>') + '</td></tr>';
+          mx.months.map(m => cellHTML(mx.grid[d][m], false)).join('') +
+          cellHTML(mx.dimTotals[d], true) + '</tr>';
       });
       h += '</tbody><tfoot><tr><td class="total-label">月度合计</td>' +
-        mx.months.map(m => '<td class="num">' + (mx.monthTotals[m] ? fmt(mx.monthTotals[m].produced, 1) : '<span class="muted">—</span>') + '</td>').join('') +
-        '<td class="num">' + (mx.grandTotal.has ? fmt(mx.grandTotal.produced, 1) : '<span class="muted">—</span>') + '</td></tr></tfoot></table></div>';
+        mx.months.map(m => cellHTML(mx.monthTotals[m], false)).join('') +
+        cellHTML(mx.grandTotal.has ? mx.grandTotal : null, false) + '</tr></tfoot></table></div>';
       return h;
     }
 
@@ -3144,10 +3149,24 @@
     }
 
     function exportArchiveCSV(year) {
-      const lines = [['年份', '月份', '科组', '实际预排', '实际生产', '归档周数'].join(',')];
+      const bestkezu = STORE.list('bestkezu');
+      const targetCache = {};
+      const targetOf = (y, m, dim) => {
+        const k = y + '-' + m;
+        if (!targetCache[k]) targetCache[k] = App.kezuCompute.monthlyTargetByDim(bestkezu, state.C, y, m).byDim;
+        return targetCache[k][dim];
+      };
+      const lines = [['年份', '月份', '科组', '实际预排', '实际生产', '月度目标', '月度完成率', '归档周数'].join(',')];
       AGG.kezuActualMonthlyArchive(STORE.list('kezuActual'))
         .filter(r => !year || r.year === year)
-        .forEach(r => lines.push([r.year, r.month, r.dimension, r.scheduled, r.produced, r.weeks].join(',')));
+        .forEach(r => {
+          const t = targetOf(r.year, r.month, r.dimension);
+          const hasT = t > 0;
+          lines.push([r.year, r.month, r.dimension, r.scheduled, r.produced,
+            hasT ? Math.round(t * 100) / 100 : '',
+            hasT ? Math.round((r.produced / t) * 10000) / 100 + '%' : '',
+            r.weeks].join(','));
+        });
       return lines.join('\n');
     }
     function exportFinal() {

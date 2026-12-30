@@ -800,7 +800,9 @@
   }
 
   // 全年按月对比矩阵：行=科组、列=1..12月；缺失月份为 null（不伪装成 0）
-  function kezuActualMonthlyMatrix(actuals, year, dimensions) {
+  // targetsByMonth 可选：{ 月份: { 科组名: 月度目标 } }；提供时附带月度完成率 = produced / 月度目标
+  //   （与现有「月度实际完成率」同口径；缺该月目标时 rate 为 null，不伪装成 0%）
+  function kezuActualMonthlyMatrix(actuals, year, dimensions, targetsByMonth) {
     const y = +year;
     const archive = kezuActualMonthlyArchive(actuals).filter(r => !y || r.year === y);
     const dims = (dimensions && dimensions.length)
@@ -810,31 +812,59 @@
     const grid = {};
     dims.forEach(d => { grid[d] = {}; months.forEach(m => { grid[d][m] = null; }); });
     archive.forEach(r => { if (grid[r.dimension]) grid[r.dimension][r.month] = r; });
+    const cellTarget = (m, d) => {
+      const tm = targetsByMonth && targetsByMonth[m];
+      const v = tm ? +tm[d] : NaN;
+      return (isFinite(v) && v > 0) ? v : null;
+    };
+    if (targetsByMonth) {
+      dims.forEach(d => months.forEach(m => {
+        const c = grid[d][m];
+        if (!c) return;
+        c.target = cellTarget(m, d);
+        c.rate = c.target != null ? c.produced / c.target : null;
+      }));
+    }
+    const withRate = (t, den) => {
+      if (!t) return null;
+      t.produced = Math.round(t.produced * 100) / 100;
+      t.scheduled = Math.round(t.scheduled * 100) / 100;
+      if (targetsByMonth) {
+        t.target = den > 0 ? den : null;
+        t.rate = den > 0 ? t.produced / den : null;
+      }
+      return t;
+    };
     const monthTotals = {};
     months.forEach(m => {
-      let produced = 0, scheduled = 0, has = false;
+      let produced = 0, scheduled = 0, has = false, den = 0;
       dims.forEach(d => {
         const c = grid[d][m];
-        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; }
+        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; if (c.target != null) den += c.target; }
       });
-      monthTotals[m] = has ? { produced: Math.round(produced * 100) / 100, scheduled: Math.round(scheduled * 100) / 100 } : null;
+      monthTotals[m] = withRate(has ? { produced, scheduled } : null, den);
     });
     const dimTotals = {};
     dims.forEach(d => {
-      let produced = 0, scheduled = 0, has = false;
+      let produced = 0, scheduled = 0, has = false, den = 0;
       months.forEach(m => {
         const c = grid[d][m];
-        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; }
+        if (c) { produced += c.produced; scheduled += c.scheduled; has = true; if (c.target != null) den += c.target; }
       });
-      dimTotals[d] = has ? { produced: Math.round(produced * 100) / 100, scheduled: Math.round(scheduled * 100) / 100 } : null;
+      dimTotals[d] = withRate(has ? { produced, scheduled } : null, den);
     });
     const grandTotal = Object.keys(dimTotals).reduce((acc, d) => {
       const t = dimTotals[d];
-      if (t) { acc.produced += t.produced; acc.scheduled += t.scheduled; acc.has = true; }
+      if (t) { acc.produced += t.produced; acc.scheduled += t.scheduled; acc.has = true; if (t.target != null) acc._den = (acc._den || 0) + t.target; }
       return acc;
     }, { produced: 0, scheduled: 0, has: false });
     grandTotal.produced = Math.round(grandTotal.produced * 100) / 100;
     grandTotal.scheduled = Math.round(grandTotal.scheduled * 100) / 100;
+    if (targetsByMonth) {
+      grandTotal.target = grandTotal._den > 0 ? grandTotal._den : null;
+      grandTotal.rate = grandTotal._den > 0 ? grandTotal.produced / grandTotal._den : null;
+      delete grandTotal._den;
+    }
     return { year: y || null, dimensions: dims, months, grid, monthTotals, dimTotals, grandTotal, archive };
   }
 

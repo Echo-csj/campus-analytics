@@ -132,6 +132,29 @@
     return { campusActual: campusActual, campusSched: campusSched, hasData: hasData };
   }
 
+  /* ---------- 反算任意目标月的各科组月度目标（全年按月对比 / 完成率用） ----------
+     口径与 renderTarget / kezuTargetWideTableHTML 完全一致：
+       目标月 (y,m) 的参考月 = 上一月 (y,m-1) 的 bestkezu 单科数 s / 课时 h；
+       周数 = 目标月周数覆盖 或 人工月算法；总盘 C = 当前用户输入。
+     返回 { year, month, C, weeks, byDim:{科组名: 月度目标 final} }；无参考月数据时 byDim 为空。 */
+  function monthlyTargetByDim(bestkezuRecs, campusC, y, m) {
+    var ry = (m === 1) ? (y - 1) : y;
+    var rm = (m === 1) ? 12 : (m - 1);
+    var recs = (bestkezuRecs || []).filter(function (r) { return r.year === ry && r.month === rm; });
+    var byDim = {};
+    if (!recs.length || !(campusC > 0)) return { year: y, month: m, C: campusC, byDim: byDim };
+    var depts = recs.map(function (r) {
+      var v = r.values || {};
+      return { name: r.dimension || '未命名', s: num(v.subjects), h: num(v.hours), w: 4 };
+    });
+    var w = getWeekOverride(y, m);
+    if (w == null) w = CA.aggregate.manualMonthWeekCount(y, m) || 4;
+    depts.forEach(function (d) { d.w = w; });
+    var res = computeKezuTarget(depts, campusC);
+    res.rows.forEach(function (r) { byDim[r.name] = r.final; });
+    return { year: y, month: m, C: campusC, weeks: w, byDim: byDim };
+  }
+
   /* ---------- 季度聚合：统一委托 aggregate.kezuQuarter（与 aggregate.js 单一口径，消除双份镜像实现） ---------- */
   function kezuFlat(rec) { return Object.assign({ year: rec.year, month: rec.month, subject: rec.dimension }, rec.values || {}); }
   function kezuQuarter(rs) { return CA.aggregate.kezuQuarter(rs); }
@@ -308,6 +331,7 @@
     getWeekOverride: getWeekOverride, setWeekOverride: setWeekOverride,
     currentManualWeek: currentManualWeek, predMonth: predMonth,
     computeKezuTarget: computeKezuTarget, buildWideTableModel: buildWideTableModel,
+    monthlyTargetByDim: monthlyTargetByDim,
     actualSummary: actualSummary, dataSourceProd: dataSourceProd, kezuQuarter: kezuQuarter,
     buildLinkedKezu: buildLinkedKezu
   };
